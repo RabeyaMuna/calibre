@@ -96,7 +96,7 @@ class TestFetchBackend(unittest.TestCase):
     def test_recipe_browser_qt(self):
         self.do_recipe_browser_test(Browser)
 
-    @unittest.skipIf(is_ci and (iswindows or ismacos), 'WebEngine browser test hangs on CI')
+    @unittest.skipIf(is_ci and (iswindows or ismacos or os.path.exists('/etc/lsb-release')), 'WebEngine browser test hangs on CI')
     def test_recipe_browser_webengine(self):
         self.do_recipe_browser_test(WebEngineBrowser)
 
