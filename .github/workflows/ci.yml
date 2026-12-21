@@ -42,6 +42,9 @@ jobs:
         git init -q "$RUNNER_TEMP/podofo" && cd "$RUNNER_TEMP/podofo"
         git fetch -q --depth 1 https://github.com/podofo/podofo f7797f620f151475d05c87c1fab3db20b2f00c0e
         git checkout -q FETCH_HEAD
+        # the bundle's newer libxml2 (>= 2.12) needs PoDoFo's own upstream fix "fix compilation with libxml 2.12.0"
+        git fetch -q --depth 2 https://github.com/podofo/podofo d470a0a2ad423042c29db08ba13170f42d8806cf
+        git diff FETCH_HEAD~1 FETCH_HEAD | git apply
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SW" -DCMAKE_INSTALL_LIBDIR=lib \
           -DCMAKE_PREFIX_PATH="$SW" -DCMAKE_POLICY_DEFAULT_CMP0074=NEW -DZLIB_ROOT="$SW" -DOPENSSL_ROOT_DIR="$SSL" \
           -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew" -DCMAKE_INSTALL_NAME_DIR="$SW/lib" \
@@ -72,6 +75,9 @@ jobs:
         # archlinux:latest is rolling (Dec 2026 ships a PoDoFo with a different API); use the Arch Linux
         # Archive snapshot from the code's date so pacman installs the packages that were current then
         echo 'Server = https://archive.archlinux.org/repos/2025/09/08/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+        # the current image's keyring has since disabled keys that signed packages of that date: use the snapshot's keyring
+        pacman -Syy --noconfirm archlinux-keyring
+        rm -rf /etc/pacman.d/gnupg && pacman-key --init && pacman-key --populate archlinux
         pacman -Syyuu --noconfirm
         pacman -S --noconfirm tar
 
