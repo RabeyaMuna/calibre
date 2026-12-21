@@ -53,6 +53,40 @@ jobs:
         cmake --build build --config Release --parallel 4
         cmake --install build --config Release
 
+    - name: Restore css_parser and pychm in the dependency bundle
+      shell: bash
+      run: |
+        # The Dec 2026 bundle dropped css_parser (Nov 2026) and chmlib/pychm (Dec 2026), which this code imports;
+        # put back the versions this commit pins in bypy/sources.json, built for the bundle's Python
+        set -xe
+        case "$RUNNER_OS" in
+          Linux) SW=/sw/sw; PY="$SW/bin/python"; export LD_LIBRARY_PATH="$SW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+          macOS) SW=/Users/Shared/calibre-build/sw/sw; PY="$SW/bin/python"; export DYLD_FALLBACK_LIBRARY_PATH="$SW/lib" ;;
+          Windows) SW=C:/r/sw64/sw; PY="$SW/private/python/python.exe" ;;
+        esac
+        pyq() { "$PY" -c "import sys, sysconfig; print($1)" | tr -d '\r'; }
+        SITE=$(pyq "sysconfig.get_paths()['platlib']")
+        W="$RUNNER_TEMP/pydeps" && mkdir -p "$W" && cd "$W"
+        # css_parser 1.0.10 (pure Python wheel, as pinned in bypy/sources.json)
+        python -m pip download -q --no-deps --only-binary=:all: -d . css_parser==1.0.10
+        python -m zipfile -e css_parser-1.0.10-py2.py3-none-any.whl "$SITE"
+        # pychm 0.8.6 with chmlib 0.40 (both pinned in bypy/sources.json), built for the bundle's Python
+        python -m pip download -q --no-deps --no-binary=:all: -d . pychm==0.8.6
+        tar xzf pychm-0.8.6.tar.gz
+        git clone -q --depth 1 https://github.com/jedwing/CHMLib chmlib
+        printf '%s\n' 'cmake_minimum_required(VERSION 3.18)' 'project(pychm C)' \
+          'add_library(_chmlib MODULE pychm-0.8.6/chm/_chmlib.c pychm-0.8.6/chm/search.c chmlib/src/chm_lib.c chmlib/src/lzx.c)' \
+          'target_include_directories(_chmlib PRIVATE "${PYINC}" chmlib/src)' \
+          'set_target_properties(_chmlib PROPERTIES PREFIX "" SUFFIX "${EXT_SUFFIX}")' \
+          'if(WIN32)' '  target_link_directories(_chmlib PRIVATE "${PYLIBS}")' 'endif()' \
+          'if(APPLE)' '  target_link_options(_chmlib PRIVATE -undefined dynamic_lookup)' 'endif()' > CMakeLists.txt
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPYINC="$(pyq "sysconfig.get_paths()['include']")" \
+          -DEXT_SUFFIX="$(pyq "sysconfig.get_config_var('EXT_SUFFIX')")" -DPYLIBS="$(pyq "sys.base_prefix + '/libs'")"
+        cmake --build build --config Release
+        mkdir -p "$SITE/chm" && cp pychm-0.8.6/chm/*.py "$SITE/chm/"
+        find build -name "_chmlib*" \( -name "*.so" -o -name "*.pyd" \) -exec cp {} "$SITE/chm/" \;
+        "$PY" -c "from chm.chm import CHMFile, chmlib; import css_parser; print('chm and css_parser OK')"
+
     - name: Bootstrap calibre
       run: python setup/unix-ci.py bootstrap
 
