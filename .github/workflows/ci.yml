@@ -26,6 +26,30 @@ jobs:
     - name: Install calibre dependencies
       run: python setup/unix-ci.py install
 
+    - name: Build PoDoFo 0.10.3 into the dependency bundle
+      shell: bash
+      run: |
+        # The CI dependency bundle downloaded above was rebuilt in Dec 2026 with PoDoFo 1.1.x (new API).
+        # Put back the PoDoFo this commit pins in bypy/sources.json, built the way bypy builds it.
+        set -xe
+        case "$RUNNER_OS" in
+          Linux) SW=/sw/sw ;;
+          macOS) SW=/Users/Shared/calibre-build/sw/sw ;;
+          Windows) SW=C:/r/sw64/sw ;;
+        esac
+        rm -rf "$SW/include/podofo" "$SW"/lib/*podofo* "$SW"/bin/*podofo* "$SW"/lib/cmake/*podofo* "$SW"/lib/pkgconfig/*podofo* "$SW"/share/*podofo*
+        SSL="$SW"; if [ -d "$SW/private/ssl/include/openssl" ]; then SSL="$SW/private/ssl"; fi
+        git init -q "$RUNNER_TEMP/podofo" && cd "$RUNNER_TEMP/podofo"
+        git fetch -q --depth 1 https://github.com/podofo/podofo f7797f620f151475d05c87c1fab3db20b2f00c0e
+        git checkout -q FETCH_HEAD
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SW" -DCMAKE_INSTALL_LIBDIR=lib \
+          -DCMAKE_PREFIX_PATH="$SW" -DCMAKE_POLICY_DEFAULT_CMP0074=NEW -DZLIB_ROOT="$SW" -DOPENSSL_ROOT_DIR="$SSL" \
+          -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew" -DCMAKE_INSTALL_NAME_DIR="$SW/lib" \
+          -DPODOFO_BUILD_LIB_ONLY=TRUE -DPODOFO_BUILD_STATIC=FALSE \
+          -DCMAKE_DISABLE_FIND_PACKAGE_TIFF=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_Libidn=TRUE
+        cmake --build build --config Release --parallel 4
+        cmake --install build --config Release
+
     - name: Bootstrap calibre
       run: python setup/unix-ci.py bootstrap
 
@@ -45,7 +69,10 @@ jobs:
     steps:
     - name: Setup container
       run: |
-        pacman -Syu --noconfirm
+        # archlinux:latest is rolling (Dec 2026 ships a PoDoFo with a different API); use the Arch Linux
+        # Archive snapshot from the code's date so pacman installs the packages that were current then
+        echo 'Server = https://archive.archlinux.org/repos/2025/09/08/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+        pacman -Syyuu --noconfirm
         pacman -S --noconfirm tar
 
     - name: Checkout source code
