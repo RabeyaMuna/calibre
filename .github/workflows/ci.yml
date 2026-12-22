@@ -83,7 +83,8 @@ jobs:
           'add_library(_chmlib MODULE pychm-0.8.6/chm/_chmlib.c pychm-0.8.6/chm/search.c chmlib/src/chm_lib.c chmlib/src/lzx.c)' \
           'target_include_directories(_chmlib PRIVATE "${PYINC}" chmlib/src)' \
           'set_target_properties(_chmlib PROPERTIES PREFIX "" SUFFIX "${EXT_SUFFIX}")' \
-          'if(WIN32)' '  target_link_directories(_chmlib PRIVATE "${PYLIBS}")' 'endif()' \
+          'if(WIN32)' '  target_link_directories(_chmlib PRIVATE "${PYLIBS}")' \
+          '  target_compile_definitions(_chmlib PRIVATE strcasecmp=_stricmp strncasecmp=_strnicmp)' 'endif()' \
           'if(APPLE)' '  target_link_options(_chmlib PRIVATE -undefined dynamic_lookup)' 'endif()' > CMakeLists.txt
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPYINC="$(pyq "sysconfig.get_paths()['include']")" \
           -DEXT_SUFFIX="$(pyq "sysconfig.get_config_var('EXT_SUFFIX')")" -DPYLIBS="$(pyq "sys.base_prefix + '/libs'")"
