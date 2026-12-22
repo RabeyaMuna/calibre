@@ -118,6 +118,8 @@ jobs:
         # packager keys in that date's keyring have since expired, so their signatures now show "unknown trust":
         # still require valid signatures from keys in the keyring, but don't require a current trust level
         sed -i 's/^SigLevel *=.*/SigLevel = Required DatabaseOptional TrustAll/' /etc/pacman.conf
+        # the archive is much slower than a normal mirror: don't abort a download that stalls for 10 seconds
+        sed -i '/^\[options\]/a DisableDownloadTimeout' /etc/pacman.conf
         pacman -Syu --noconfirm
         pacman -S --noconfirm tar
 
