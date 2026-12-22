@@ -26,6 +26,73 @@ jobs:
     - name: Install calibre dependencies
       run: python setup/unix-ci.py install
 
+    - name: Build PoDoFo 0.10.3 into the dependency bundle
+      shell: bash
+      run: |
+        # The CI dependency bundle downloaded above was rebuilt in Dec 2026 with PoDoFo 1.1.x (new API).
+        # Put back the PoDoFo this commit pins in bypy/sources.json, built the way bypy builds it.
+        set -xe
+        case "$RUNNER_OS" in
+          Linux) SW=/sw/sw ;;
+          macOS) SW=/Users/Shared/calibre-build/sw/sw ;;
+          Windows) SW=C:/r/sw64/sw ;;
+        esac
+        rm -rf "$SW/include/podofo" "$SW"/lib/*podofo* "$SW"/bin/*podofo* "$SW"/lib/cmake/*podofo* "$SW"/lib/pkgconfig/*podofo* "$SW"/share/*podofo*
+        SSL="$SW"; if [ -d "$SW/private/ssl/include/openssl" ]; then SSL="$SW/private/ssl"; fi
+        git init -q "$RUNNER_TEMP/podofo" && cd "$RUNNER_TEMP/podofo"
+        git fetch -q --depth 1 https://github.com/podofo/podofo f7797f620f151475d05c87c1fab3db20b2f00c0e
+        git checkout -q FETCH_HEAD
+        # the bundle's newer libxml2 (>= 2.12) needs PoDoFo's own upstream fix "fix compilation with libxml 2.12.0"
+        git fetch -q --depth 2 https://github.com/podofo/podofo d470a0a2ad423042c29db08ba13170f42d8806cf
+        git diff FETCH_HEAD~1 FETCH_HEAD | git apply
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SW" -DCMAKE_INSTALL_LIBDIR=lib \
+          -DCMAKE_PREFIX_PATH="$SW" -DCMAKE_POLICY_DEFAULT_CMP0074=NEW -DZLIB_ROOT="$SW" -DOPENSSL_ROOT_DIR="$SSL" \
+          -DCMAKE_IGNORE_PREFIX_PATH="/usr/local;/opt/homebrew" -DCMAKE_INSTALL_NAME_DIR="$SW/lib" \
+          -DPODOFO_BUILD_LIB_ONLY=TRUE -DPODOFO_BUILD_STATIC=FALSE \
+          -DCMAKE_DISABLE_FIND_PACKAGE_TIFF=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_Libidn=TRUE
+        cmake --build build --config Release --parallel 4
+        cmake --install build --config Release
+
+    - name: Restore Python packages this commit pins in the dependency bundle
+      shell: bash
+      run: |
+        # The Dec 2026 bundle dropped css_parser (Nov 2026) and chmlib/pychm (Dec 2026), which this code imports, and
+        # upgraded chardet to 7.x (deprecation warnings, fatal under PYTHONWARNINGS=error); put back the versions this
+        # commit pins in bypy/sources.json, built for the bundle's Python
+        set -xe
+        case "$RUNNER_OS" in
+          Linux) SW=/sw/sw; PY="$SW/bin/python"; export LD_LIBRARY_PATH="$SW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+          macOS) SW=/Users/Shared/calibre-build/sw/sw; PY="$SW/bin/python"; export DYLD_FALLBACK_LIBRARY_PATH="$SW/lib" ;;
+          Windows) SW=C:/r/sw64/sw; PY="$SW/private/python/python.exe" ;;
+        esac
+        pyq() { "$PY" -c "import sys, sysconfig; print($1)" | tr -d '\r'; }
+        SITE=$(pyq "sysconfig.get_paths()['platlib']")
+        W="$RUNNER_TEMP/pydeps" && mkdir -p "$W" && cd "$W"
+        # css_parser 1.0.10 (pure Python wheel, as pinned in bypy/sources.json)
+        python -m pip download -q --no-deps --only-binary=:all: -d . css_parser==1.0.10
+        python -m zipfile -e css_parser-1.0.10-py2.py3-none-any.whl "$SITE"
+        # chardet 5.2.0 (pure Python wheel) in place of the bundle's chardet 7.x
+        rm -rf "$SITE"/chardet "$SITE"/chardet-*.dist-info
+        python -m pip download -q --no-deps --only-binary=:all: -d . chardet==5.2.0
+        python -m zipfile -e chardet-5.2.0-py3-none-any.whl "$SITE"
+        # pychm 0.8.6 with chmlib 0.40 (both pinned in bypy/sources.json), built for the bundle's Python
+        python -m pip download -q --no-deps --no-binary=:all: -d . pychm==0.8.6
+        tar xzf pychm-0.8.6.tar.gz
+        git clone -q --depth 1 https://github.com/jedwing/CHMLib chmlib
+        printf '%s\n' 'cmake_minimum_required(VERSION 3.18)' 'project(pychm C)' \
+          'add_library(_chmlib MODULE pychm-0.8.6/chm/_chmlib.c pychm-0.8.6/chm/search.c chmlib/src/chm_lib.c chmlib/src/lzx.c)' \
+          'target_include_directories(_chmlib PRIVATE "${PYINC}" chmlib/src)' \
+          'set_target_properties(_chmlib PROPERTIES PREFIX "" SUFFIX "${EXT_SUFFIX}")' \
+          'if(WIN32)' '  target_link_directories(_chmlib PRIVATE "${PYLIBS}")' \
+          '  target_compile_definitions(_chmlib PRIVATE strcasecmp=_stricmp strncasecmp=_strnicmp)' 'endif()' \
+          'if(APPLE)' '  target_link_options(_chmlib PRIVATE -undefined dynamic_lookup)' 'endif()' > CMakeLists.txt
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPYINC="$(pyq "sysconfig.get_paths()['include']")" \
+          -DEXT_SUFFIX="$(pyq "sysconfig.get_config_var('EXT_SUFFIX')")" -DPYLIBS="$(pyq "sys.base_prefix + '/libs'")"
+        cmake --build build --config Release
+        mkdir -p "$SITE/chm" && cp pychm-0.8.6/chm/*.py "$SITE/chm/"
+        find build -name "_chmlib*" \( -name "*.so" -o -name "*.pyd" \) -exec cp {} "$SITE/chm/" \;
+        "$PY" -c "from chm.chm import CHMFile, chmlib; import css_parser, chardet; print('chm, css_parser OK; chardet', chardet.__version__)"
+
     - name: Bootstrap calibre
       run: python setup/unix-ci.py bootstrap
 
@@ -39,12 +106,18 @@ jobs:
     name: Test on Arch
     runs-on: ubuntu-latest
     container:
-      image: archlinux/archlinux:latest
+      image: archlinux/archlinux:base-20250828.0.412664
       env:
         CI: 'true'
     steps:
     - name: Setup container
       run: |
+        # archlinux:latest is rolling (Dec 2026 ships a PoDoFo with a different API and a newer keyring/base):
+        # the image above is the one from the code's date, and pacman uses the Arch Linux Archive from that date
+        echo 'Server = https://archive.archlinux.org/repos/2025/08/29/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+        # packager keys in that date's keyring have since expired, so their signatures now show "unknown trust":
+        # still require valid signatures from keys in the keyring, but don't require a current trust level
+        sed -i 's/^SigLevel *=.*/SigLevel = Required DatabaseOptional TrustAll/' /etc/pacman.conf
         pacman -Syu --noconfirm
         pacman -S --noconfirm tar
 
@@ -52,6 +125,16 @@ jobs:
       uses: actions/checkout@master
       with:
         fetch-depth: 10
+
+    - name: Pin espeak-ng to the code's date
+      run: |
+        # setup/arch-ci.sh builds espeak-ng from `git clone --depth=1` of its master branch (608 commits newer by Dec 2026);
+        # serve that clone from the master commit that was current at the code's date
+        pacman -S --noconfirm --needed git
+        git init -q --bare -b master /opt/espeak-ng.git
+        git -C /opt/espeak-ng.git fetch -q --depth 1 https://github.com/espeak-ng/espeak-ng.git ae87fc2ecc830593dc0cd62a6242cdf73c68b357
+        git -C /opt/espeak-ng.git update-ref refs/heads/master ae87fc2ecc830593dc0cd62a6242cdf73c68b357
+        git config --system url.file:///opt/espeak-ng.git.insteadOf https://github.com/espeak-ng/espeak-ng.git
 
     - name: Install calibre dependencies
       run: setup/arch-ci.sh
